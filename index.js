@@ -2257,12 +2257,29 @@ class UrbackupServer {
 
     if (Array.isArray(clientSettings) && clientSettings.length > 0) {
       if (Object.keys(clientSettings[0]).includes(key)) {
-        clientSettings[0][key] = newValue;
-        clientSettings[0].overwrite = true;
-        clientSettings[0].sa = "clientsettings_save";
-        clientSettings[0].t_clientid = clientSettings[0].clientid;
+        // NOTE: Send only the changed element. Elements returned by the server are objects, so sending them back
+        // would overwrite all other settings with "[object Object]"
+        const settings = {
+          [key]: newValue,
+          // NOTE: With this flag a 2.4 server detaches the client from the settings of its group
+          overwrite: key !== "memberof",
+          sa: "clientsettings_save",
+          // biome-ignore lint/style/useNamingConvention: upstream convention
+          t_clientid: clientSettings[0].clientid,
+        };
 
-        const response = await this.#fetchJson("settings", clientSettings[0]);
+        // NOTE: Server clears the archive rules if they are missing from the request. The next archival times
+        // are added by the server and are not part of the rules
+        const { archive } = clientSettings[0];
+        if (key !== "archive" && typeof archive?.use === "number") {
+          settings.archive = (archive.value ?? "").replace(
+            /&(?:next_archival|timeleft)_[^&]*/gu,
+            "",
+          );
+          settings["archive.use"] = archive.use;
+        }
+
+        const response = await this.#fetchJson("settings", settings);
 
         if (typeof response?.saved_ok === "boolean") {
           operationStatus = response.saved_ok === true;
@@ -2380,20 +2397,11 @@ class UrbackupServer {
       return operationStatus;
     }
 
-    const payload = {
-      sa: "clientsettings_save",
-      // biome-ignore lint/style/useNamingConvention: upstream convention
-      t_clientid: clientId ?? mappedClientId,
-      memberof: groupId,
-    };
-
-    const response = await this.#fetchJson("settings", payload);
-
-    if (typeof response?.saved_ok === "boolean") {
-      operationStatus = response.saved_ok === true;
-    } else {
-      throw new Error(this.#messages.apiRessponseError);
-    }
+    operationStatus = await this.setClientSettings({
+      clientId: clientId ?? mappedClientId,
+      key: "memberof",
+      newValue: groupId,
+    });
 
     return operationStatus;
   }
